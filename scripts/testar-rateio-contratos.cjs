@@ -5,7 +5,7 @@ const F=require('../financeiro-core.js'),R=require('../conciliacao-rateio.js'),P
 (async()=>{
  const db=new PGlite(),stamp='2026-01-01T00:00:00.000Z';let n=0,ok=0;
  await db.exec('create role anon;create role authenticated;create role service_role bypassrls;create table bsq_registros(colecao text,id text,registro jsonb,atualizado_em timestamptz,apagado boolean default false,primary key(colecao,id));');
- for(const f of ['202610070001_historico_vinculo_unico.sql','20261021155644_conciliacao_financeira_auditavel.sql','20261021160030_conciliacao_sync_cas.sql','20261029150737_contratos_multilotes_selecao.sql','20261103210000_cobranca_conjunta_preservada.sql','20261103220000_conjunto_divergencias_pendentes.sql','20261104150000_rateio_contratos_independentes.sql'])await db.exec(fs.readFileSync('supabase/migrations/'+f,'utf8'));
+ for(const f of ['202610070001_historico_vinculo_unico.sql','20261021155644_conciliacao_financeira_auditavel.sql','20261021160030_conciliacao_sync_cas.sql','20261029150737_contratos_multilotes_selecao.sql','20261103210000_cobranca_conjunta_preservada.sql','20261103220000_conjunto_divergencias_pendentes.sql','20261104150000_rateio_contratos_independentes.sql','20261130014435_omie_atualizar_rateios_existentes.sql'])await db.exec(fs.readFileSync('supabase/migrations/'+f,'utf8'));
  const put=(col,id,r)=>db.query('insert into bsq_registros values($1,$2,$3,now(),false) on conflict(colecao,id) do update set registro=excluded.registro',[col,id,JSON.stringify({id,atualizadoEm:stamp,...r})]);
  const get=async(col,id)=>(await db.query('select registro from bsq_registros where colecao=$1 and id=$2',[col,id])).rows[0]?.registro;
  const snap=async()=>JSON.stringify((await db.query('select * from bsq_registros order by colecao,id')).rows);
@@ -32,5 +32,27 @@ const F=require('../financeiro-core.js'),R=require('../conciliacao-rateio.js'),P
  await teste('entrada cadastrada entra uma vez no espelho e conserva prestações futuras',async()=>{for(const [id,valor] of [['v1',300],['v2',600]]){const v=await get('venda',id);await put('venda',id,{...v,entrada:valor,entradaNoEspelho:false,parcelas:[...v.parcelas,{tid:'futuro-'+id,valor:400,venc:'2027-01-10'}]});}const p=R.preparar(await reg(),'t1',[{vendaId:'v1',valor:300},{vendaId:'v2',valor:600}],{r1:[{vendaId:'v1',valor:300},{vendaId:'v2',valor:600}]},'Entrada fictícia confirmada','rateio-entrada-ficticia',['v1','v2']);await call(p);const a=await reg();for(const [id,total] of [['v1',700],['v2',1000]]){const v=a.venda.find(v=>v.id===id),r=F.resumo(v,a.rec,'2026-02-01');assert.equal(r.total,total);assert.equal(r.saldo,400);assert.equal(r.entradaSaldo,0);assert.equal(v.parcelas.find(p=>p.tid==='futuro-'+id).valor,400);assert.equal(v.historico.at(-1).antes.entradaNoEspelho,false);}});
  await teste('trigger bloqueia edição direta da parte e remoção do rateio',async()=>{await call(await pedido());const antes=await snap();await assert.rejects(db.query("update bsq_registros set registro=jsonb_set(registro,'{parcelas,0,valor}','901') where colecao='venda' and id='v1'"),/divis|distribu/);assert.equal(await snap(),antes);await assert.rejects(db.query("update bsq_registros set registro=registro-'rateioContratos' where colecao='rec' and id='r1'"),/divis/);assert.equal(await snap(),antes);});
  await teste('proteção não bloqueia registro legado com parcelas nulas',async()=>{await put('venda','legada',{clienteId:'111',situacao:'ativa',parcelas:null});await put('venda','legada',{clienteId:'111',situacao:'ativa',parcelas:null,obs:'Correção fictícia'});assert.equal((await get('venda','legada')).obs,'Correção fictícia');});
+ const syncItens=async itens=>(await db.query('select bsq_omie_aplicar_pagina(bsq_financeiro_revisao(),$1::jsonb) r',[JSON.stringify(itens)])).rows[0].r;
+ await teste('sync atualiza rateio existente sem tratar como nova divisão',async()=>{
+   await call(await pedido());const antes=await reg();
+   const itens=Object.entries(antes).flatMap(([colecao,rs])=>rs.map(registro=>({colecao,id:registro.id,registro:{...registro,atualizadoEm:'2026-02-02T00:00:00Z'}})));
+   assert.equal((await syncItens(itens)).quantidade,itens.length);
+   await syncItens(itens);const depois=await reg();
+   for(const col of Object.keys(antes))for(const r of antes[col]){const novo=depois[col].find(x=>x.id===r.id);assert.deepEqual({...novo,atualizadoEm:r.atualizadoEm},r);}
+ });
+ await teste('sync conserva trava de rateio e reverte lote inteiro inválido',async()=>{
+   await call(await pedido());const antes=await snap(),v=await get('venda','v1');v.parcelas[0].valor=301;
+   await assert.rejects(syncItens([{colecao:'cliente',id:'novo',registro:{id:'novo'}},{colecao:'venda',id:v.id,registro:v}]),/distribu|divis/);
+   assert.equal(await snap(),antes);
+ });
+ await teste('sync não cria rateio sem rotina e respeita revisão',async()=>{
+   await call(await pedido());const antes=await snap(),r=await get('rec','r1');
+   await assert.rejects(syncItens([{colecao:'rec',id:'novo',registro:{...r,id:'novo'}}]),/Novo rateio/);assert.equal(await snap(),antes);
+   await assert.rejects(db.query("select bsq_omie_aplicar_pagina(-1,'[]')"),/conciliação mudou/);
+ });
+ await teste('sync insere registros comuns e usa última versão de cada identidade',async()=>{
+   const r={id:'novo',valor:25};assert.equal((await syncItens([{colecao:'cx',id:r.id,registro:r},{colecao:'cx',id:r.id,registro:{...r,valor:30}}])).quantidade,1);
+   assert.equal((await get('cx','novo')).valor,30);assert.equal((await syncItens([])).quantidade,0);
+ });
  console.log(ok+' testes de rateio passaram');await db.close();
 })().catch(e=>{console.error(e);process.exitCode=1;});

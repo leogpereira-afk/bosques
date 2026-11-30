@@ -12,7 +12,7 @@ let passaram = 0, falhas = 0;
 (async () => {
   const banco = new PGlite();
   await banco.exec('create role anon;create role authenticated;create role service_role bypassrls;create table bsq_registros(colecao text,id text,registro jsonb,atualizado_em timestamptz,apagado boolean not null default false,primary key(colecao,id));');
-  for (const sufixo of ['_conciliacao_financeira_auditavel.sql', '_conciliacao_sync_cas.sql']) {
+  for (const sufixo of ['_conciliacao_financeira_auditavel.sql', '_conciliacao_sync_cas.sql', '_omie_atualizar_rateios_existentes.sql']) {
     const arquivo = fs.readdirSync('supabase/migrations').find(n => n.endsWith(sufixo));
     await banco.exec(fs.readFileSync(path.join('supabase/migrations', arquivo), 'utf8'));
   }
