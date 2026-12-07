@@ -112,8 +112,15 @@
   }
   function pendenciasAuditoria(a) {
     if(!a||!Array.isArray(a.itens)||!a.itens.length)return '';
-    const itens=a.itens;
-    return '<details class="cq-auditoria"><summary><b>Auditoria registrada · '+itens.length+' '+(itens.length===1?'apontamento':'apontamentos')+'</b></summary><p class="cq-nota">Conferência registrada em '+esc(fmt.dataHora(a.quando)||'data não informada')+'. Registro histórico; não representa a fila atual de conciliação. As situações abaixo são as registradas naquela auditoria. Estes apontamentos não alteram saldos nem comprovam pagamentos.</p>'+itens.map(i=>'<article class="cq-sugestoes"><b>'+esc(i.titulo||'Conferência')+'</b><p>'+esc(i.descricao||'')+'</p><small>'+esc(i.situacao||'Situação não informada no registro')+' · '+esc(i.responsavel||'Responsável a definir')+'</small>'+(i.proximoPasso?'<p><strong>Próximo passo registrado:</strong> '+esc(i.proximoPasso)+'</p>':'')+'</article>').join('')+'</details>';
+    const itens=a.itens.filter(i=>i&&typeof i==='object');
+    const dataAuditoria=d=>d&&Number.isFinite(Date.parse(d))?fmt.dataHora(d):'data não informada';
+    const campos=i=>'<b>'+esc(i.titulo||'Conferência')+'</b><p>'+esc(i.descricao||'')+'</p><small>'+esc(i.situacao||'Situação não informada no registro')+' · '+esc(i.responsavel||'Responsável a definir')+'</small>'+(i.proximoPasso?'<p><strong>Próximo passo registrado:</strong> '+esc(i.proximoPasso)+'</p>':'');
+    const historico=i=>{
+      const revisoes=Array.isArray(i.historicoRevisoes)?i.historicoRevisoes.filter(r=>r?.anterior&&typeof r.anterior==='object'):[];
+      if(!revisoes.length)return '';
+      return '<details class="cq-auditoria-revisoes"><summary>Histórico de revisões · '+revisoes.length+'</summary><p class="cq-nota">Versões anteriores para consulta; não são novas pendências.</p>'+revisoes.slice().reverse().map(r=>'<section class="cq-sugestoes"><small>Revisado em '+esc(dataAuditoria(r.quando))+'</small>'+(r.motivo?'<p>'+esc(r.motivo)+'</p>':'')+campos(r.anterior)+'</section>').join('')+'</details>';
+    };
+    return '<details class="cq-auditoria"><summary><b>Auditoria registrada · '+itens.length+' '+(itens.length===1?'apontamento':'apontamentos')+'</b></summary><p class="cq-nota">Conferência original: '+esc(dataAuditoria(a.quando))+'. '+(a.ultimaAtualizacaoAuditoria?'Última atualização: '+esc(dataAuditoria(a.ultimaAtualizacaoAuditoria))+'. ':'')+'Registro histórico; não representa a fila atual de conciliação. Consulte a situação e a revisão de cada apontamento. Estes apontamentos não alteram saldos nem comprovam pagamentos.</p>'+itens.map(i=>'<article class="cq-sugestoes">'+campos(i)+(i.revisadoEm?'<p class="cq-nota">Revisado em '+esc(dataAuditoria(i.revisadoEm))+'.</p>':'')+historico(i)+'</article>').join('')+'</details>';
   }
   function pintar() {
     if(!alvo)return;const f=estado(),filas=montarFilas(S.reg,saude,S.cfg?.omie?.corteEntradas,hojeISO()),todos=filas[f.grupo]||[],itens=filtrar(todos,f,S.reg),pagina=Math.max(0,Math.min(f.pagina,Math.ceil(itens.length/40)-1));f.pagina=pagina;
